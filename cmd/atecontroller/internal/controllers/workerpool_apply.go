@@ -223,8 +223,8 @@ func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, p
 				WithName(workerCapacityVolume).
 				WithDownwardAPI(corev1ac.DownwardAPIVolumeSource().
 					WithItems(
-						resourceFieldRefFile(workercapacity.CPULimitFile, "limits.cpu", milliCores),
-						resourceFieldRefFile(workercapacity.MemoryLimitFile, "limits.memory", wholeBytes),
+						resourceFieldRefFile(workercapacity.CPULimitFile, capacityResourceField(wp.Spec.Template, corev1.ResourceCPU), milliCores),
+						resourceFieldRefFile(workercapacity.MemoryLimitFile, capacityResourceField(wp.Spec.Template, corev1.ResourceMemory), wholeBytes),
 					)),
 			corev1ac.Volume().
 				WithName("ate-base").
@@ -380,6 +380,23 @@ const (
 	milliCores = "1m"
 	wholeBytes = "1"
 )
+
+// capacityResourceField selects the downward API resourceFieldRef for res.
+// Kubernetes substitutes the node's full allocatable capacity when limits.<res>
+// is omitted on the container, which over-counts capacity whenever multiple
+// worker pods share a node. When a pool declares requests without limits,
+// project requests.<res> so each worker reports its own scheduled share instead
+// of the whole node.
+func capacityResourceField(tmpl *atev1.WorkerPoolPodTemplate, res corev1.ResourceName) string {
+	if tmpl != nil && tmpl.Resources != nil {
+		_, hasLimit := tmpl.Resources.Limits[res]
+		_, hasRequest := tmpl.Resources.Requests[res]
+		if !hasLimit && hasRequest {
+			return "requests." + string(res)
+		}
+	}
+	return "limits." + string(res)
+}
 
 // resourceFieldRefFile projects a container resource in units of divisor.
 func resourceFieldRefFile(path, resourceName, divisor string) *corev1ac.DownwardAPIVolumeFileApplyConfiguration {

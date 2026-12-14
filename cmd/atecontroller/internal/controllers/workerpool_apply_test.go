@@ -1369,3 +1369,95 @@ func TestWorkerPodTemplateGolden(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildDeploymentApplyConfig_CapacityResourceField(t *testing.T) {
+	tests := []struct {
+		name       string
+		resources  *corev1.ResourceRequirements
+		wantCPU    string
+		wantMemory string
+	}{
+		{
+			name:       "no resources falls back to limits",
+			resources:  nil,
+			wantCPU:    "limits.cpu",
+			wantMemory: "limits.memory",
+		},
+		{
+			name: "requests only projects requests instead of node allocatable",
+			resources: &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("2"),
+					corev1.ResourceMemory: resource.MustParse("8Gi"),
+				},
+			},
+			wantCPU:    "requests.cpu",
+			wantMemory: "requests.memory",
+		},
+		{
+			name: "limits and requests keeps limits",
+			resources: &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("2"),
+					corev1.ResourceMemory: resource.MustParse("8Gi"),
+				},
+				Limits: corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("4"),
+					corev1.ResourceMemory: resource.MustParse("16Gi"),
+				},
+			},
+			wantCPU:    "limits.cpu",
+			wantMemory: "limits.memory",
+		},
+		{
+			name: "mixed per resource chooses request only where limit is unset",
+			resources: &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("2"),
+					corev1.ResourceMemory: resource.MustParse("8Gi"),
+				},
+				Limits: corev1.ResourceList{
+					corev1.ResourceMemory: resource.MustParse("16Gi"),
+				},
+			},
+			wantCPU:    "requests.cpu",
+			wantMemory: "limits.memory",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var tmpl *atev1.WorkerPoolPodTemplate
+			if tc.resources != nil {
+				tmpl = &atev1.WorkerPoolPodTemplate{Resources: tc.resources}
+			}
+			dep := buildDeploymentApplyConfig(
+				testWorkerPoolApplyConfig(tmpl),
+				workerOTelSettings{},
+				WorkerPprofSettings{},
+				installdefaults.SystemNamespace,
+				installdefaults.AteletServiceAccount,
+				installdefaults.RouterServiceAccount,
+				egresspolicy.DNSEgressPolicyEnforceInAtunnel,
+				nil,
+			)
+			got := map[string]string{}
+			for _, vol := range dep.Spec.Template.Spec.Volumes {
+				if vol.Name == nil || *vol.Name != workerCapacityVolume || vol.DownwardAPI == nil {
+					continue
+				}
+				for _, item := range vol.DownwardAPI.Items {
+					if item.Path != nil && item.ResourceFieldRef != nil && item.ResourceFieldRef.Resource != nil {
+						got[*item.Path] = *item.ResourceFieldRef.Resource
+					}
+				}
+			}
+			if got[workercapacity.CPULimitFile] != tc.wantCPU {
+				t.Errorf("CPU resourceFieldRef = %q, want %q", got[workercapacity.CPULimitFile], tc.wantCPU)
+			}
+			if got[workercapacity.MemoryLimitFile] != tc.wantMemory {
+				t.Errorf("Memory resourceFieldRef = %q, want %q", got[workercapacity.MemoryLimitFile], tc.wantMemory)
+			}
+		})
+	}
+}
