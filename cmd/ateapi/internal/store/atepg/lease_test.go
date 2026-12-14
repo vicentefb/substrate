@@ -373,3 +373,19 @@ func TestCleanupExpiredLeases_UsesExpiresAtIndex(t *testing.T) {
 		t.Errorf("cleanupExpiredLeasesQuery plan unexpectedly contained Seq Scan or HashAggregate:\n%s", got)
 	}
 }
+
+// TestLeasesTableIsUnlogged verifies that the leases table is UNLOGGED so
+// ephemeral lease acquire/release traffic avoids WAL writes.
+func TestLeasesTableIsUnlogged(t *testing.T) {
+	s := setupPostgresPersistence(t)
+	var persistence string
+	if err := s.pool.QueryRow(context.Background(), `
+		SELECT relpersistence::text
+		FROM pg_class
+		WHERE oid = 'leases'::regclass`).Scan(&persistence); err != nil {
+		t.Fatalf("querying relpersistence for leases: %v", err)
+	}
+	if persistence != "u" {
+		t.Errorf("leases relpersistence = %q, want %q (UNLOGGED)", persistence, "u")
+	}
+}
